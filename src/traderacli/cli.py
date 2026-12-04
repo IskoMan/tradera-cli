@@ -19,41 +19,41 @@ def _int(v: Any) -> int:
 
 def price(item: dict[str, Any]) -> int:
     """What it costs right now: Buy Now if set, else the next bid."""
-    return _int(item.get("BuyItNowPrice")) or _int(item.get("NextBid")) or _int(item.get("MaxBid"))
+    return _int(item.get("buyItNowPrice")) or _int(item.get("nextBid")) or _int(item.get("maxBid"))
 
 
 def format_item(item: dict[str, Any]) -> str:
     p = price(item)
     amount = f"{p:,}".replace(",", " ") + " kr" if p else "—"
-    buy_now = _int(item.get("BuyItNowPrice"))
-    if item.get("ItemType") == "ShopItem":
+    buy_now = _int(item.get("buyItNowPrice"))
+    if item.get("itemType") == "ShopItem":
         kind = "butik"
-    elif buy_now and not _int(item.get("BidCount")):
+    elif buy_now and not _int(item.get("bidCount")):
         kind = "köp nu"
     else:
-        kind = f"{_int(item.get('BidCount'))} bud"
-    end = (item.get("EndDate") or "?")[:16].replace("T", " ")
+        kind = f"{_int(item.get('bidCount'))} bud"
+    end = (item.get("endDate") or "?")[:16].replace("T", " ")
     return (
-        f"{amount:>10}  {kind:<8} ends {end}  {item.get('ShortDescription', '?')}\n"
-        f"{'':>12}{item.get('ItemUrl', '')}"
+        f"{amount:>10}  {kind:<8} ends {end}  {item.get('shortDescription', '?')}\n"
+        f"{'':>12}{item.get('itemUrl', '')}"
     )
 
 
 def cmd_search(args: argparse.Namespace) -> int:
     request = {
-        "SearchWords": args.query,
-        "SearchInDescription": args.in_description or None,
-        "PriceMinimum": args.min_price,
-        "PriceMaximum": args.max_price,
-        "CategoryId": args.category,
-        "CountyId": args.county,
-        "ZipCode": args.zip,
-        "OrderBy": args.sort,
-        "ItemType": args.type,
-        "ItemCondition": args.condition,
-        "SellerType": args.seller,
-        "ItemsPerPage": args.per_page,
-        "ItemStatus": "Ended" if args.ended else None,
+        "searchWords": args.query,
+        "searchInDescription": args.in_description or None,
+        "priceMinimum": args.min_price,
+        "priceMaximum": args.max_price,
+        "categoryId": args.category,
+        "countyId": args.county,
+        "zipCode": args.zip,
+        "orderBy": args.sort,
+        "itemType": args.type,
+        "itemCondition": args.condition,
+        "sellerType": args.seller,
+        "itemsPerPage": args.per_page,
+        "itemStatus": "Ended" if args.ended else None,
     }
     items = list(api.search(request, max_pages=args.pages))
     if args.limit:

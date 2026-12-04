@@ -28,9 +28,10 @@ tradera item 123456789           # full item data
 
 Notes:
 
-- Search uses SOAP v3 `SearchAdvanced` (stable, typed WSDL). REST v4 search is beta with empty schemas; item and reference data use REST v4.
+- Everything uses REST v4: search is `POST /v4/search/advanced`, the rest are GETs. Tradera is shutting down the old SOAP v3 API (mail 2026-12-03, date TBA); the CLI moved off it on 2026-12-04.
+- `--json` prints the REST field names (camelCase: `itemUrl`, `buyItNowPrice`, ...). Before 2026-12-04 they were the old PascalCase names.
 - Price shown is Buy Now if set, else the next bid. `köp nu` = fixed price, `butik` = shop listing, `N bud` = auction.
-- The `--sort/--type/--condition/--seller` values are undocumented in the WSDL; the ones offered were probed live (2026-09-28). An unknown value comes back as an API error.
+- The `--sort/--type/--condition/--seller` values were probed live (2026-09-28) and match the REST v4 schema. An unknown value comes back as an API error.
 - Rate limit: 10,000 calls/24h per method. Read-only by design: Tradera's terms forbid automated or timed bidding.
 
 ## Tests

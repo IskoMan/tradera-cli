@@ -1,4 +1,5 @@
-import re
+import json
+from pathlib import Path
 
 import httpx
 import pytest
@@ -15,85 +16,81 @@ def creds(request, monkeypatch):
     monkeypatch.setenv("TRADERA_APP_KEY", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
 
 
-def item_xml(i, desc="ThinkPad T14s", buy_now=0, next_bid=1500, bids=3):
-    return (
-        f"<Items><Id>{i}</Id><ShortDescription>{desc}</ShortDescription>"
-        f"<BuyItNowPrice>{buy_now}</BuyItNowPrice><SellerId>9</SellerId>"
-        f"<MaxBid>1400</MaxBid><EndDate>2026-10-01T20:00:00</EndDate>"
-        f"<NextBid>{next_bid}</NextBid><HasBids>true</HasBids><IsEnded>false</IsEnded>"
-        f"<ItemUrl>https://www.tradera.com/item/1/{i}/x</ItemUrl><CategoryId>1</CategoryId>"
-        f"<BidCount>{bids}</BidCount></Items>"
-    )
-
-
-def response_xml(items, pages=1):
-    return (
-        '<?xml version="1.0" encoding="utf-8"?>'
-        '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
-        '<SearchAdvancedResponse xmlns="http://api.tradera.com"><SearchAdvancedResult>'
-        f"<TotalNumberOfItems>{len(items)}</TotalNumberOfItems>"
-        f"<TotalNumberOfPages>{pages}</TotalNumberOfPages>{''.join(items)}"
-        "</SearchAdvancedResult></SearchAdvancedResponse></soap:Body></soap:Envelope>"
-    )
+def item_json(i, desc="ThinkPad T14s", buy_now=0, next_bid=1500, bids=3):
+    return {
+        "id": i, "shortDescription": desc, "buyItNowPrice": buy_now, "sellerId": 9,
+        "maxBid": 1400, "endDate": "2026-10-01T20:00:00", "nextBid": next_bid,
+        "hasBids": True, "isEnded": False, "itemType": "Auction",
+        "itemUrl": f"https://www.tradera.com/item/1/{i}/x", "categoryId": 1, "bidCount": bids,
+    }
 
 
 def mock_client(pages, seen=None):
     def handler(request):
         if seen is not None:
             seen.append(request)
-        body = request.content.decode()
-        page = int(re.search(r"<PageNumber>(\d+)</PageNumber>", body).group(1))
-        return httpx.Response(200, text=response_xml(pages[page - 1], pages=len(pages)))
+        page = json.loads(request.content)["pageNumber"]
+        return httpx.Response(200, json={
+            "totalNumberOfItems": sum(map(len, pages)), "totalNumberOfPages": len(pages),
+            "items": pages[page - 1], "errors": [],
+        })
 
     return httpx.Client(transport=httpx.MockTransport(handler))
 
 
-def test_envelope_orders_fields_by_wsdl_sequence():
-    env = api.build_envelope("1", "k", {"PageNumber": 2, "SearchWords": "a&b", "PriceMaximum": 7})
-    assert env.index("<SearchWords>") < env.index("<PriceMaximum>") < env.index("<PageNumber>")
-    assert "<SearchWords>a&amp;b</SearchWords>" in env
-    assert "<CountyId>" not in env  # None/unset fields are omitted
+def test_request_drops_unset_fields():
+    body = api.build_request({"searchWords": "a&b", "priceMaximum": 7, "countyId": None})
+    assert body == {"searchWords": "a&b", "priceMaximum": 7}
 
 
-def test_envelope_rejects_unknown_field():
+def test_request_rejects_unknown_field():
     with pytest.raises(ValueError):
-        api.build_envelope("1", "k", {"Bogus": 1})
+        api.build_request({"Bogus": 1})
 
 
 def test_search_paginates_and_sends_auth():
     seen = []
-    pages = [[item_xml(1)], [item_xml(2)]]
-    items = list(api.search({"SearchWords": "t14s"}, max_pages=5, client=mock_client(pages, seen)))
-    assert [it["Id"] for it in items] == ["1", "2"]
-    assert seen[0].headers["SOAPAction"] == '"http://api.tradera.com/SearchAdvanced"'
-    assert "<AppId>1234</AppId>" in seen[0].content.decode()
+    pages = [[item_json(1)], [item_json(2)]]
+    items = list(api.search({"searchWords": "t14s"}, max_pages=5, client=mock_client(pages, seen)))
+    assert [it["id"] for it in items] == [1, 2]
+    assert str(seen[0].url) == "https://api.tradera.com/v4/search/advanced"
+    assert seen[0].method == "POST"
+    assert seen[0].headers["X-App-Id"] == "1234"
+    assert json.loads(seen[1].content) == {"searchWords": "t14s", "pageNumber": 2}
 
 
 def test_search_respects_max_pages():
-    pages = [[item_xml(1)], [item_xml(2)]]
+    pages = [[item_json(1)], [item_json(2)]]
     items = list(api.search({}, max_pages=1, client=mock_client(pages)))
-    assert [it["Id"] for it in items] == ["1"]
+    assert [it["id"] for it in items] == [1]
 
 
-def test_soap_fault_raises():
-    fault = (
-        '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
-        "<soap:Fault><faultstring>Invalid AppKey</faultstring></soap:Fault>"
-        "</soap:Body></soap:Envelope>"
-    )
-    with pytest.raises(RuntimeError, match="Invalid AppKey"):
-        api.parse_search_response(fault)
+def test_search_errors_raise():
+    with pytest.raises(RuntimeError, match="Invalid"):
+        api.parse_search_response({"items": [], "errors": [{"code": "x", "message": "Invalid"}]})
+
+
+def test_http_error_shows_body():
+    c = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(401, text="bad key")))
+    with pytest.raises(RuntimeError, match="401.*bad key"):
+        api.search_page({"searchWords": "x"}, client=c)
+
+
+def test_no_soap_left_in_source():
+    src = "".join(f.read_text() for f in Path(api.__file__).parent.glob("*.py")).lower()
+    for needle in ("soap", ".asmx", "/v3/", "wsdl"):
+        assert needle not in src, needle
 
 
 def test_price_prefers_buy_now_then_next_bid():
-    assert price({"BuyItNowPrice": "4500", "NextBid": "100"}) == 4500
-    assert price({"BuyItNowPrice": "0", "NextBid": "1500"}) == 1500
+    assert price({"buyItNowPrice": 4500, "nextBid": 100}) == 4500
+    assert price({"buyItNowPrice": 0, "nextBid": 1500}) == 1500
 
 
 def test_format_item():
-    out = format_item({"BuyItNowPrice": "0", "NextBid": "1500", "BidCount": "3",
-                       "EndDate": "2026-10-01T20:00:00", "ShortDescription": "T14s",
-                       "ItemUrl": "https://x"})
+    out = format_item({"buyItNowPrice": 0, "nextBid": 1500, "bidCount": 3,
+                       "endDate": "2026-10-01T20:00:00", "shortDescription": "T14s",
+                       "itemUrl": "https://x"})
     assert "1 500 kr" in out and "3 bud" in out and "2026-10-01 20:00" in out
 
 
@@ -116,5 +113,5 @@ def test_credentials_from_config_file(monkeypatch, tmp_path):
 
 @pytest.mark.live
 def test_live_search():
-    items = list(api.search({"SearchWords": "thinkpad", "ItemsPerPage": 5}))
-    assert items and "ItemUrl" in items[0]
+    items = list(api.search({"searchWords": "thinkpad", "itemsPerPage": 5}))
+    assert items and "itemUrl" in items[0]
